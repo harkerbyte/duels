@@ -7,6 +7,10 @@ It checks request shape and tokens, nothing more: it is not the real engine.
 Options let tests misbehave on purpose:
   unique=False       the `room` field is not a unique key, so INSERT can duplicate it
   stale_fetch=True   FETCH keeps answering with the first copy ever inserted
+  neg_cache=True     a FETCH that found nothing keeps answering "nothing" for that exact statement text
+  deny_read=True     FETCH fails with ERR_OUT_OF_SCOPE (a token that cannot read the partition)
+  drop_inserts=True  INSERT says "inserted" but stores nothing
+Comments between slashes are accepted before the mode, as in SNL.
 """
 import json
 import re
@@ -17,10 +21,13 @@ TOKENS = dict(token="cluster-x", cntoken="conn-x", dbid="db-x")
 
 
 class Fake:
-    def __init__(self, partitions=("duelers",), unique=True, stale_fetch=False):
+    def __init__(self, partitions=("duelers",), unique=True, stale_fetch=False, neg_cache=False, deny_read=False,
+                 drop_inserts=False, unique_fields=("room",), strict_missing=False):
         self.data = {p: [] for p in partitions}
         self.snap = {}
         self.unique, self.stale_fetch = unique, stale_fetch
+        self.unique_fields, self.strict_missing = unique_fields, strict_missing
+        self.neg_cache, self.deny_read, self.drop_inserts, self.neg_seen = neg_cache, deny_read, drop_inserts, set()
         self.queries = []
         self.try_again_once = False
         self.connections = 0
@@ -60,7 +67,7 @@ class Fake:
         if self.try_again_once:
             self.try_again_once = False
             return {"status": "failed", "message": "ERR_TRY_AGAIN"}
-        m = re.match(r"(?:partition #(.+?)#;\s*)?(INSERT|OVERWRITE|UPDATE|FETCH|DELETE);\s*(.*)", snl, re.S)
+        m = re.match(r"(?:partition #(.+?)#;\s*)?(?:/[^/]*/\s*)*(INSERT|OVERWRITE|UPDATE|FETCH|DELETE);\s*(.*)", snl, re.S)
         if not m:
             return {"status": "failed", "message": "ERR_SNL_SYNTAX_MALFORMED"}
         part, mode, rest = m.groups()
@@ -70,8 +77,14 @@ class Fake:
         table = self.data[part]
         if mode == "INSERT":
             rec = json.loads(rest.strip().rstrip(";"))
-            if self.unique and any(r["room"] == rec["room"] for r in table):
-                return {"status": "failed", "message": "ERR_STORAGE_CONSTRAINT_VIOLATION ; room `%s`" % rec["room"]}
+            if self.drop_inserts:
+                return {"status": "success", "message": "inserted"}
+            if self.unique:
+                for fld in self.unique_fields:
+                    if rec.get(fld) is None and not self.strict_missing:
+                        continue
+                    if any(r.get(fld) == rec.get(fld) for r in table):
+                        return {"status": "failed", "message": "ERR_STORAGE_CONSTRAINT_VIOLATION ; %s `%s`" % (fld, rec.get(fld))}
             table.append(rec)
             self.snap.setdefault(rec["room"], dict(rec))
             return {"status": "success", "message": "inserted"}
@@ -79,6 +92,12 @@ class Fake:
         key = pair.group(1).replace("\\", "")
         matches = [r for r in table if r["room"] == key]
         if mode == "FETCH":
+            if self.deny_read:
+                return {"status": "failed", "message": "ERR_OUT_OF_SCOPE"}
+            if self.neg_cache and snl in self.neg_seen:
+                return {"status": "success", "message": []}
+            if self.neg_cache and not matches:
+                self.neg_seen.add(snl)
             if self.stale_fetch:
                 return {"status": "success", "message": [self.snap[key]] if key in self.snap else []}
             return {"status": "success", "message": [dict(r) for r in matches]}

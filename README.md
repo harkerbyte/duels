@@ -23,6 +23,156 @@ On a laptop the chat and move list dock beside the board, and the layout adapts 
 
 ![Desktop layout](docs/desktop.png)
 
+
+## Thunder Dojo (real-time fighter)
+
+Seven fighters (Raijin, Ember, Jade, Frost, Viper, Titan, Shade), six arenas and a finishing move, played in a room like every other game:
+**Create**, **Join** with the room name, or share an **invite link** (also works from clan chat). It has its own in-arena chat
+(quick lines, typed messages and speech bubbles over the fighters), an Invite button, and a **Practice** mode against the computer
+(Easy, Normal, Hard). Everything is stored in partition `duelers`: the room record keeps picks, arena and result, and the live
+fight travels as small `bs_` records through `/api/brawl/sync`, the same path Heaven Brawl uses.
+
+Controls: A/D move (tap twice to dash), W jump, S crouch, Shift block, J punch (J again for a chain), K kick, L special, U super
+(full meter), crouch + J uppercut, crouch + K sweep, K in the air flying kick, Q shadow dive (Shade only), F finishing move. Arrow keys and Z/X/C/V work too.
+On phones the on-screen pad appears automatically.
+
+### Looks: Pixel, Chunky, Smooth
+
+The **Look** button cycles three ways to draw the same 3D fight. **Pixel** (the default) is inspired by sprite stacking: the scene is
+drawn at low resolution, fighters and effects are built from thin stacked layers of height with a one pixel outline, every other layer
+is a touch darker so the slices show, and colours are posterised with an ordered dither for a retro palette. **Chunky** does the same
+with bigger pixels. **Smooth** is the clean flat-shaded 3D look. The choice is remembered per device and every setting works online
+against players on any other look. If frames run slow, Pixel and Chunky also fall back to bigger pixels automatically.
+
+### Touch controls
+
+A round move stick sits under the left thumb (drag any direction: left and right walk, up jumps, down crouches; flick the same way
+twice to dash). The action buttons form an arc under the right thumb, drawn as icons: punch (large, nearest the thumb), kick, special,
+block, then super, element form and the finishing move. The special, form and super buttons show a ring that fills as they recharge, and
+the finishing button pulses when you can use it. In Wide mode both controls float over the corners of the screen, close to where thumbs
+rest. The **Pad** button cycles the control size (S, M, L); the choice is remembered.
+
+### Specials: every fighter's own power
+
+The special (L) is each element's signature, not a reskinned fireball:
+
+| Fighter | Special | What it does |
+| --- | --- | --- |
+| Raijin | Thunder Call | marks the floor under the opponent, then a lightning bolt falls from the sky (18). Sidestep or dash out of the ring |
+| Ember | Flame Pillars | three fire pillars erupt one after another in front of you and launch whoever stands in them. Jump over them |
+| Jade | Spirit Boomerang | a spinning spirit blade that flies out and comes back: it can hit twice |
+| Frost | Ice Volley | three shards at low, middle and high height. Jump the low one, crouch the others |
+| Viper | Fang Rush | a lunge that carries her through the opponent and poisons them |
+| Titan | Quake | a shockwave along the floor that launches the opponent. Jump it |
+| Shade | Smoke Bomb | a growing cloud that damages, slows and dazes |
+
+**Inside element form, the special becomes a bind** (4 s recharge): the element ties the opponent down, so they cannot move, jump, block or attack and a bound fighter is not knocked loose by hits. Shade's Shadow Twine holds for 2 s so you can hit freely; Raijin's Static Lock 1.1 s; Ember's Flame Prison 1.2 s (burning); Jade's Spirit Roots 1.5 s; Frost's Deep Freeze 1.4 s (frozen targets take 25% more damage); Viper's Paralysing Venom 1.1 s (poison); Titan's Earth Grip 1.3 s. Range is a few body lengths and the target must be on the ground.
+
+**Element-form strikes.** Shade's punch from the shadow slaps the opponent sideways, his kick sends them flying back and down. Every other fighter's punches and kicks in form carry their element: shock-stagger and a knockdown kick (Raijin), ignite and a launching kick (Ember), slow and a tripping kick (Jade), chill and a knockback kick (Frost), poison and a knockback kick (Viper), a heavy stagger and a launcher (Titan).
+
+### Combos
+
+Strings use the punch (J) and kick (K) buttons. Press the next button while the current move is playing (the second half of it):
+
+| String | Moves |
+| --- | --- |
+| J J K | punch, punch, **ender** kick |
+| J J J | punch, punch, uppercut (launches) |
+| K K J | kick, roundhouse, uppercut |
+| K K K | kick, roundhouse, sweep (knocks down) |
+| J K | punch, **ender** kick |
+| crouch + J, then jump + K | uppercut launcher into a flying kick on the airborne opponent (juggle) |
+
+The third hit of a string is the fighter's **ender** (Thunder Kick, Dragon Rise, Jade Spin, Frost Bite, Fang Strike, Earth Slam, Night Fall): more damage and an element effect, and its name flashes on screen. A hit that lands can be **cancelled into the special** (press L during the recovery). Light hits barely move the target, so strings connect.
+
+### Element forms (press Q or tap FORM)
+
+Every fighter can turn into their element for a few seconds, then recharges. In form nothing can hit you, every attack you make lands (it reaches further, hits harder and cannot be blocked), and the opponent takes damage while inside your field.
+
+| Fighter | Form | Lasts / recharge | Speed | Field (damage to the opponent) |
+| --- | --- | --- | --- | --- |
+| Shade | Shadow Dive: sinks into the floor | 3.5 s / 6.5 s | x1.35, no jump | drains an opponent standing on the ground right above you, and slows them |
+| Raijin | Storm Form: a living lightning bolt | 2.8 s / 6 s | x2.2 | shocks anyone you pass through, on the ground or in the air |
+| Ember | Inferno Form: a pillar of flame | 3.5 s / 7 s | x1.0 | burning aura around you, ground or air |
+| Jade | Spirit Form: a drifting wisp | 3.2 s / 6.5 s | x1.5 | drains and slows whoever you float through |
+| Frost | Glacier Form: an ice crystal | 3.8 s / 7.5 s | x1.0, no jump | frost around you hurts and heavily slows grounded opponents |
+| Viper | Venom Mist: a toxic cloud | 3 s / 6.5 s | x1.6 | poisons anyone close, and the poison keeps ticking for a moment |
+| Titan | Stone Form: a rock golem | 3.6 s / 7.5 s | x0.75, no jump | tremors hurt and slow grounded opponents nearby |
+
+Shade's finishing move, **Shadow Realm**, pulls the loser into the floor while they struggle. The numbers live in the fighter entries in `static/kombat.js` (`sp`, `form`, `bind`, `strike`, `ender`).
+
+### Looks: Pixel, Chunky, Smooth
+
+The **Look** button cycles three ways to draw the same 3D fight. **Pixel** (the default) is inspired by sprite stacking: the scene is
+drawn at low resolution, fighters and effects are built from thin stacked layers of height with a one pixel outline, every other layer
+is a touch darker so the slices show, and colours are posterised with an ordered dither for a retro palette. **Chunky** does the same
+with bigger pixels. **Smooth** is the clean flat-shaded 3D look. The choice is remembered per device and every setting works online
+against players on any other look. If frames run slow, Pixel and Chunky also fall back to bigger pixels automatically.
+
+### Touch controls
+
+A round move stick sits under the left thumb (drag any direction: left and right walk, up jumps, down crouches; flick the same way
+twice to dash). The action buttons form an arc under the right thumb, drawn as icons: punch (large, nearest the thumb), kick, special,
+block, then super, element form and the finishing move. The special, form and super buttons show a ring that fills as they recharge, and
+the finishing button pulses when you can use it. In Wide mode both controls float over the corners of the screen, close to where thumbs
+rest. The **Pad** button cycles the control size (S, M, L); the choice is remembered.
+
+### Element forms (press Q or tap FORM)
+
+Every fighter can turn into their element for a few seconds, then recharges. In form nothing can hit you, every attack you make lands
+(it reaches further, hits harder and cannot be blocked), and the opponent takes damage while inside your field. The special and the
+super are off while in form.
+
+| Fighter | Form | Lasts / recharge | Speed | Field (damage to the opponent) |
+| --- | --- | --- | --- | --- |
+| Shade | Shadow Dive: sinks into the floor | 3.5 s / 6.5 s | x1.35, no jump | drains an opponent standing on the ground right above you, and slows them |
+| Raijin | Storm Form: a living lightning bolt | 2.8 s / 6 s | x2.2 | shocks anyone you pass through, on the ground or in the air |
+| Ember | Inferno Form: a pillar of flame | 3.5 s / 7 s | x1.0 | burning aura around you, ground or air |
+| Jade | Spirit Form: a drifting wisp | 3.2 s / 6.5 s | x1.5 | drains and slows whoever you float through |
+| Frost | Glacier Form: an ice crystal | 3.8 s / 7.5 s | x1.0, no jump | frost around you hurts and heavily slows grounded opponents |
+| Viper | Venom Mist: a toxic cloud | 3 s / 6.5 s | x1.6 | poisons anyone close, and the poison keeps ticking for a moment |
+| Titan | Stone Form: a rock golem | 3.6 s / 7.5 s | x0.75, no jump | tremors hurt and slow grounded opponents nearby |
+
+Shade also throws a **Smoke Bomb** (L) that damages, slows and dazes (no blocking for a moment), and his finishing move,
+**Shadow Realm**, pulls the loser into the floor while they struggle. The numbers live in the `form` entry of each fighter in
+`static/kombat.js`.
+
+### Thunder Dojo is 3D only
+
+Every frame is drawn by `static/kombat3d.js`, a small software renderer: smooth lofted bodies with defined shoulders, hands and feet,
+flat shading with outlines (no glow), and six real 3D arenas (temple, lava bridge, frozen peak, neon rooftop, bamboo grove, desert
+ruins) with a camera that follows the fight and swings round for finishing moves. The fighter-select portraits are 3D too.
+The rules, rooms, chat, CPU and sync stay in `static/kombat.js`. The **Blood** button turns blood and the dismemberment finisher
+into a clean shatter instead; it is remembered per device.
+
+**Smoothness and screen size.** Meshes are projected once, parts (not faces) are depth sorted, and each part costs one outline
+plus a few fills. The canvas fits any shape of screen (near-square phones up to ultrawide), is sharp on high-density screens, and
+the resolution drops automatically (down to half) if frames are slow and climbs back when there is headroom. Wide mode starts
+by itself on a phone held sideways; the Wide / Compact button overrides it and is remembered. If the renderer cannot load, the game
+says so instead of falling back to a flat view.
+
+## Which fields must be unique in partition `duelers`
+
+Three, all of them written by the app on every record:
+
+| Field | Holds | Unique because |
+| --- | --- | --- |
+| `room` | the record key (`hd_sky_dojo`, `cl_k7qmx2na`, `bs_...`) | every lookup is `FETCH` by this field |
+| `cable_id` | a clan's cable ID (`K7QM-X2NA`); `-<key>` on records that are not clans | two clans can never share a cable ID |
+| `game_room` | a room's key (`hd_sky_dojo`); `-<key>` on records that are not rooms | two rooms can never share a name |
+
+Every record carries both `cable_id` and `game_room` so a unique field is never empty. Records created before this version gain
+them the first time anyone reads them. Lookups still use `room`. Run `python scripts/check_db.py` to confirm.
+
+## Troubleshooting: "No room / No clan has that cable ID" for other players
+
+The server now tells you *why*. Open `/api/health` on each player's server and compare the `where` line (partition + database id).
+Causes it guards against: players on different databases or partitions; a cluster token without READ or without `duelers` in its
+scope (this used to be reported as "not found", now it shows `ERR_OUT_OF_SCOPE`); a remembered "not found" answer hiding a record
+that was just created (a miss is now re-checked with a never-seen-before query); and a new record that is slow to become readable (joins now keep looking for up to 4 s, `HD_MISS_WAIT`; the server
+reads every new record back in the background and warns in the console and in `/api/health` if it never shows up, but
+it never blocks or fails the create).
+
 ## Quick start
 
 ```bash

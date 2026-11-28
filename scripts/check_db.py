@@ -15,6 +15,7 @@ from store import ShadeError, ShadeStore, make_store  # noqa: E402
 
 store = make_store(ROOT)
 print("Backend:", store.name)
+print("Where:   ", store.describe(), "(everyone who plays together must see the same value)")
 if not isinstance(store, ShadeStore):
     sys.exit("No shadeDB credentials in .env (or HD_MODE=offline). Nothing to check.")
 
@@ -38,6 +39,10 @@ try:
     cleanup()
     store.put(KEY, {"rev": 1, "updated": 1}, new=True)
     print("INSERT    ok")
+    other = ShadeStore()  # a second connection, like another player's server
+    seen = [bool(other.get(KEY)) for _ in range(5)]
+    print("VISIBLE  ", "yes, a second connection reads it straight away" if all(seen) else
+          f"NO: a second connection found it {sum(seen)} of 5 times. Other players would see 'not found'.")
     unique = False
     try:
         store.put(KEY, {"rev": 1, "updated": 1}, new=True)
@@ -51,6 +56,7 @@ try:
     print("DELETE    ok")
     if unique and len(found) == 1:
         print("\nAll good. shadeDB is ready for Heaven Duels.")
+        print("Unique fields in partition '%s': room, cable_id, game_room (the app writes all three on every record)." % store.partition)
     else:
         print("\nProblem: `room` is not a unique key in partition '%s'." % store.partition)
         print("Open the partition in the shadeDB dashboard, mark `room` as a unique field, and run this again.")

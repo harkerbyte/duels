@@ -27,6 +27,11 @@ def key_of(cid):
     return "cl_" + cid.replace("-", "").lower()
 
 
+def _wait():
+    from store import miss_wait
+    return miss_wait()
+
+
 def register(app, get_store, room_lock, clean, now, fail, games):
     def event(clan, kind, name):
         clan["history"] = (clan["history"] + [dict(t=now(), e=kind, n=name)])[-60:]
@@ -86,7 +91,7 @@ def register(app, get_store, room_lock, clean, now, fail, games):
             cid = cable_id()
             key = key_of(cid)
             with room_lock(key):
-                if get_store().get(key):
+                if get_store().get(key, fresh=True):
                     continue
                 mid, tok = secrets.token_hex(3), secrets.token_hex(12)
                 clan = dict(key=key, id=cid, name=name, created=now(), rev=0, updated=now(), owner=mid,
@@ -110,9 +115,10 @@ def register(app, get_store, room_lock, clean, now, fail, games):
             return fail("A cable ID looks like K7QM-X2NA.")
         nick = clean(d.get("nick"), 16) or "Wanderer"
         with room_lock(key_of(cid)):
-            clan = get_store().get(key_of(cid))
+            clan = get_store().get(key_of(cid), wait=_wait())
             if not clan:
-                return fail("No clan has that cable ID.", 404)
+                return fail(f"No clan has that cable ID in {get_store().describe()}. Everyone must use the "
+                            "same database settings.", 404)
             if len(clan["members"]) >= MAX_MEMBERS:
                 return fail("That clan is full.", 409)
             mid, tok = secrets.token_hex(3), secrets.token_hex(12)

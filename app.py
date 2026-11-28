@@ -24,10 +24,10 @@ load_dotenv(BASE / ".env")
 import bench  # noqa: E402
 import clans  # noqa: E402
 import realtime  # noqa: E402
-from games import GAMES, brawl, fight, snakes  # noqa: E402
-from store import ShadeError, make_store  # noqa: E402
+from games import GAMES, brawl, fight, kombat, snakes  # noqa: E402
+from store import miss_wait, ShadeError, make_store  # noqa: E402
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 LINKS = dict(x="https://x.com/shade_ofc", shadedb="https://shadedb.duckdns.org")
 
 ONLINE_WINDOW, CLAIM_AFTER = 20, 45
@@ -57,7 +57,7 @@ def uses_demo_env():
 
 def build_id():
     """Changes whenever the front end changes, so open pages can refresh themselves."""
-    files = [(BASE / "static" / n).stat() for n in ("index.html", "brawl.js") if (BASE / "static" / n).exists()]
+    files = [(BASE / "static" / n).stat() for n in ("index.html", "brawl.js", "kombat.js", "kombat3d.js") if (BASE / "static" / n).exists()]
     return "-".join(f"{int(s.st_mtime)}.{s.st_size}" for s in files)
 
 
@@ -173,6 +173,8 @@ def meta():
                    board=dict(ladders=snakes.LADDERS, snakes=snakes.SNAKES),
                    fight=dict(classes=fight.CLASSES, moves=fight.MOVES, rules=fight.RULES),
                    brawl=dict(classes=brawl.CLASSES, rounds=brawl.ROUNDS_TO_WIN),
+                   kombat=dict(classes=kombat.CLASSES, arenas=kombat.ARENAS, rounds=kombat.ROUNDS_TO_WIN),
+                   db=dict(where=store.describe(), partition=store.partition),
                    emotes=EMOTES, backend=store.name, online=store.online, build=build_id(),
                    version=VERSION, links=LINKS, demo=bool(store.online and uses_demo_env()))
 
@@ -193,7 +195,7 @@ def create():
     first = {"black": "p2", "random": random.choice(("p1", "p2"))}.get(d.get("color"), "p1") \
         if game == "chess" else "p1"
     with room_lock(key):
-        old = store.get(key)
+        old = store.get(key, fresh=True)  # never trust a remembered "not found" before creating
         if old and old["status"] != "done" and now() - old["updated"] < 6 * 3600:
             return fail("That room name is taken. Pick another.", 409)
         pw = d.get("password") or ""
@@ -221,9 +223,10 @@ def join():
     d = request.get_json(force=True)
     key = "hd_" + slugify(d.get("room") or "")
     with room_lock(key):
-        room = store.get(key)
+        room = store.get(key, wait=miss_wait())
         if not room:
-            return fail("No room with that name.", 404)
+            return fail(f"No room with that name in {store.describe()}. Both players must use the same "
+                        "database settings (open /api/health to compare).", 404)
         if room["pw"] and not check_pw(d.get("password") or "", room["pw"]):
             return fail("Wrong room password.", 403)
         if room["players"]["p2"]:
@@ -279,7 +282,7 @@ def move(room, slot, d):
     if err:
         return fail(err)
     record(room, lines, end)
-    if end and room["game"] == "brawl":
+    if end and room["game"] in realtime.LIVE_GAMES:
         realtime.drop(store, room)
     run_bot(room)
 
@@ -394,6 +397,18 @@ def oops(exc):
     return fail("Something went wrong on the server. Try again.", 500)
 
 
+@app.get("/api/health")
+def health():
+    """Which database and partition this server is using, and whether it can write then read it back.
+    Two players who see different 'where' values are on different databases and will never find each
+    other's rooms or clans."""
+    from store import selftest
+    res = selftest(store)
+    resp = jsonify(res)
+    resp.status_code = 200 if res.get("ok") else 503
+    return resp
+
+
 @app.get("/sw.js")
 def service_worker():
     resp = send_from_directory("static", "sw.js", mimetype="application/javascript")
@@ -423,6 +438,6 @@ realtime.register(app, lambda: store, find, fail, now)
 
 
 if __name__ == "__main__":
-    print(f"Heaven Duels: storage = {store.name}")
+    print(f"Heaven Duels: storage = {store.name} ({store.describe()})")
     app.run(host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", 5000)),
             threaded=True)

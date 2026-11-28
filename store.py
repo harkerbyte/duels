@@ -5,10 +5,12 @@ ShadeStore - the real thing: every room is one record in your shadeDB partition,
 FileStore  - offline mode: a local JSON file, so the game runs with no network
              and no account. Also the default until you add credentials.
 """
+import hashlib
 import http.client
 import json
 import os
 import re
+import secrets
 import socket
 import threading
 import time
@@ -19,13 +21,17 @@ from pathlib import Path
 class FileStore:
     name = "local file"
     online = False
+    partition = "local file"
+
+    def describe(self):
+        return "this device (offline mode)"
 
     def __init__(self, path):
         self.path = Path(path)
         self.lock = threading.Lock()
         self.docs = json.loads(self.path.read_text()) if self.path.exists() else {}
 
-    def get(self, key):
+    def get(self, key, fresh=False, wait=0):
         with self.lock:
             doc = self.docs.get(key)
             return json.loads(json.dumps(doc)) if doc else None
@@ -149,7 +155,22 @@ def _esc(value):
 
 # Errors that mean "fix your setup", never "record not found".
 _HARD = {"ERR_PARTITION_NOT_EXIST", "ERR_SNL_SYNTAX_MALFORMED", "ERR_MAINTENANCE_ACTIVE",
-         "ERR_INGESTION_PAUSED"}
+         "ERR_INGESTION_PAUSED", "ERR_OUT_OF_SCOPE"}
+
+
+def miss_wait():
+    """Seconds a join keeps looking for a room or clan that was just created elsewhere (HD_MISS_WAIT, default 4)."""
+    try:
+        return max(0.0, float(os.environ.get("HD_MISS_WAIT", "4")))
+    except ValueError:
+        return 4.0
+
+
+def _is_miss(code):
+    """Only an explicit "no such record" answer counts as a miss. Everything else (a token without READ
+    permission, a partition outside the cluster's scope, an expired cluster...) used to be swallowed and
+    reported to players as "no clan has that cable ID". Now it surfaces as the real database error."""
+    return any(w in code for w in ("NOT_FOUND", "NO_MATCH", "NO_RECORD", "NO_SUCH"))
 
 
 class ShadeStore:
@@ -175,6 +196,9 @@ class ShadeStore:
         self.partition = os.environ.get("SHADEDB_PARTITION", "duelers")
         self.ttl = float(os.environ.get("HD_CACHE_TTL", "0"))
         self.cache, self.latest, self.warned, self.healed = {}, {}, set(), {}
+        self.bust_ok = True
+        self.missing = set()
+        self.alerts, self.last_verify = [], None
         self.client = ShadeClient(
             endpoint,
             os.environ.get("SHADEDB_DBID") or endpoint.rstrip("/").rsplit("/", 1)[-1],
@@ -194,30 +218,68 @@ class ShadeStore:
     def _update_stmt(self, key, raw):
         return f"{self._head()}UPDATE;\nstr<room>::str<{_esc(key)}>;\n{json.dumps({'data': raw})};"
 
-    def get(self, key):
-        hit = self.cache.get(key)
-        if hit and time.time() - hit[0] < self.ttl:
-            return json.loads(hit[1])
+    def describe(self):
+        """Where this server is reading and writing. Shown in 'not found' messages and /api/health."""
+        return f"partition '{self.partition}' on database {self.fingerprint}"
+
+    @property
+    def fingerprint(self):
+        return hashlib.sha1(self.client.dbid.encode()).hexdigest()[:6]
+
+    def _select(self, key, bust=False):
+        """The FETCH for one room. With bust=True a throwaway comment makes the statement text unique, so a
+        'not found' answer the database remembered for this exact statement cannot be served again. (A
+        creator's pre-insert existence check is exactly such a statement.) If the engine rejects comments
+        we learn it once and stop sending them."""
+        c = f"/ q{secrets.token_hex(4)} /\n" if bust and self.bust_ok else ""
+        return f"{self._head()}{c}FETCH;\nstr<room>::str<{_esc(key)}>;"
+
+    def _rows(self, key, bust=False):
         try:
-            rows = self.client.query(f"{self._head()}FETCH;\nstr<room>::str<{_esc(key)}>;")
+            rows = self.client.query(self._select(key, bust))
         except ShadeError as exc:
-            if exc.code.startswith("HTTP_") or exc.code in _HARD:
-                raise
-            print(f"[shadeDB] fetch {key}: {exc}")
-            rows = None
+            if exc.code == "ERR_SNL_SYNTAX_MALFORMED" and bust and self.bust_ok:
+                self.bust_ok = False  # this engine does not take comments: carry on without them
+                return self._rows(key, False)
+            if _is_miss(exc.code):
+                return []
+            raise  # HTTP_*, scope, permission, partition, maintenance: tell the player the truth
         if isinstance(rows, dict):
             rows = [rows]
         found = []
         for row in rows if isinstance(rows, list) else []:
             if isinstance(row, dict) and row.get("room") == key and "data" in row:
+                if "cable_id" in row and "game_room" in row:
+                    self.missing.discard(key)
+                else:
+                    self.missing.add(key)  # written before these fields existed: filled in on the next read
                 try:
                     found.append((self._age(json.loads(row["data"])), row["data"]))
                 except ValueError:
                     pass
+        return found
+
+    def get(self, key, fresh=False, wait=0):
+        doc = self._get(key, fresh)
+        t0 = time.time()
+        while doc is None and wait and time.time() - t0 < wait:  # a record made a moment ago on another server may take a moment to show
+            time.sleep(0.4)
+            doc = self._get(key, True)
+        return doc
+
+    def _get(self, key, fresh=False):
+        hit = self.cache.get(key)
+        if hit and not fresh and time.time() - hit[0] < self.ttl:
+            return json.loads(hit[1])
+        found = self._rows(key, bust=fresh)
+        if not found and not fresh:
+            found = self._rows(key, bust=True)  # a miss is never trusted until a never-seen-before query agrees
+            if found:
+                print(f"[shadeDB] {key}: a cached 'not found' hid a record that exists. Healed.")
         if len(found) > 1 and key not in self.warned:
             self.warned.add(key)
             print(f"[shadeDB] WARNING: {len(found)} records share room={key}. Mark `room` as a unique "
-                  f"field in partition '{self.partition}' (see README). Using the newest copy.")
+                  f"field in {self.describe()} (see README). Using the newest copy.")
         best = max(found, key=lambda f: f[0]) if found else None
         mine = self.latest.get(key)
         if mine and (best is None or best[0] < mine[0]):
@@ -233,19 +295,57 @@ class ShadeStore:
             self.cache.pop(key, None)
             return None
         self.cache[key] = (time.time(), best[1])
-        return json.loads(best[1])
+        doc = json.loads(best[1])
+        if key in self.missing and time.time() - self.healed.get("x" + key, 0) > 60:
+            self.healed["x" + key] = time.time()
+            try:  # older records gain the unique fields the first time anyone reads them
+                self.client.query(f"{self._head()}UPDATE;\nstr<room>::str<{_esc(key)}>;\n{json.dumps(extras(key, doc))};")
+                self.missing.discard(key)
+            except ShadeError as exc:
+                if exc.code == "ERR_NO_CHANGES_MADE":
+                    self.missing.discard(key)
+                else:
+                    print(f"[shadeDB] could not add cable_id/game_room to {key}: {exc}")
+        return doc
+
+    def _verify_later(self, key):
+        """Read a brand-new record back in the background. Slow visibility is normal for some setups, so this only
+        warns (console and /api/health) instead of failing the create that already succeeded."""
+        def run():
+            t0 = time.time()
+            for wait in (0, 0.3, 0.6, 1, 1.5, 2, 3):
+                time.sleep(wait)
+                try:
+                    if self._rows(key, bust=True):
+                        if time.time() - t0 > 1.5:
+                            print(f"[shadeDB] {key} became readable after {time.time() - t0:.1f}s: this database shows new records late")
+                        return
+                except ShadeError as exc:
+                    self._alert(f"{key}: {exc.code} while reading it back from {self.describe()}")
+                    return
+            self._alert(f"{key} was written but is still unreadable after {time.time() - t0:.0f}s in {self.describe()}. "
+                        "Check the cluster's READ permission and scope, and that every player uses the same partition.")
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t
+
+    def _alert(self, text):
+        print(f"[shadeDB] WARNING: {text}")
+        self.alerts = (self.alerts + [dict(at=int(time.time()), text=text)])[-10:]
 
     def put(self, key, doc, new=False):
         raw = json.dumps(doc, separators=(",", ":"))
         try:
             if new:  # an insert is never repeated blindly
-                self.client.query(f"{self._head()}INSERT;\n{json.dumps({'room': key, 'data': raw})};",
+                self.client.query(f"{self._head()}INSERT;\n{json.dumps({'room': key, 'data': raw, **extras(key, doc)})};",
                                   retry_network=False, fresh=True)
             else:
                 self.client.query(self._update_stmt(key, raw))
         except ShadeError as exc:
             if exc.code != "ERR_NO_CHANGES_MADE":
                 raise
+        if new:
+            self.last_verify = self._verify_later(key)  # never blocks or fails the create
         self.cache[key] = (time.time(), raw)
         self.latest[key] = (self._age(doc), raw)
         if len(self.latest) > 500:  # keep memory bounded: drop the oldest rooms
@@ -269,6 +369,44 @@ class ShadeStore:
                 break
         self.cache.pop(key, None)
         self.latest.pop(key, None)
+
+
+def extras(key, doc):
+    """cable_id and game_room are unique fields in the partition. Every record carries both, because a unique
+    field with no value can collide on some engines. The one that does not apply holds "-<key>", which is
+    still unique. Clans (cl_*) put their cable ID in cable_id; rooms (hd_*) put their key in game_room."""
+    cid = str(doc.get("id") or "") if key.startswith("cl_") else ""
+    return {"cable_id": cid or "-" + key, "game_room": key if key.startswith("hd_") else "-" + key}
+
+
+def selftest(store):
+    """Write, read back on a brand new connection, update and delete one scratch record."""
+    key, out = "hd_selftest", dict(backend=store.name, where=store.describe())
+    if not store.online:
+        return dict(out, ok=True, note="offline mode: nothing to check")
+    try:
+        try:
+            store.delete(key)
+        except ShadeError:
+            pass
+        t = time.perf_counter()
+        store.put(key, dict(key=key, rev=1, updated=int(time.time())), new=True)
+        out["write_ms"] = round((time.perf_counter() - t) * 1000)
+        t = time.perf_counter()
+        seen = None
+        while time.perf_counter() - t < 8:  # how long until a second read sees the new record?
+            if store.client.query(store._select(key, True), fresh=True):
+                seen = round((time.perf_counter() - t) * 1000)
+                break
+            time.sleep(0.1)
+        out["visible_after_ms"] = seen
+        out["read_back"] = seen is not None
+        out["alerts"] = getattr(store, "alerts", [])
+        store.delete(key)
+        out["ok"] = seen is not None
+    except ShadeError as exc:
+        out.update(ok=False, error=exc.code, detail=exc.detail)
+    return out
 
 
 def make_store(base_dir):

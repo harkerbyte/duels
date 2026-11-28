@@ -296,6 +296,7 @@ class ShadeStoreTests(unittest.TestCase):
 
     def test_network_blip_is_retried_for_reads_but_not_inserts(self):
         self.s.put("hd_r", {"v": 1}, new=True)
+        self.s.last_verify.join(timeout=10)  # the background read-back must not be counted below
         real, calls = self.s.client._post, {"n": 0}
 
         def flaky(snl, fresh=False):

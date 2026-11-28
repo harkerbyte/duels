@@ -1,4 +1,4 @@
-"""Real-time sync for Heaven Brawl. Still carried entirely by shadeDB.
+"""Real-time sync for Heaven Brawl and Thunder Dojo. Still carried entirely by shadeDB.
 
 Each player owns one small record (`bs_<room>_<match>_<slot>`) that holds their latest
 fighter state and recent events. One call, POST /api/brawl/sync, writes your record and
@@ -18,6 +18,7 @@ from store import ShadeError
 
 POOL = ThreadPoolExecutor(max_workers=8)
 MAX_REC = 3500  # bytes per update
+LIVE_GAMES = ("brawl", "kombat")
 _auth, _created, _lastn, _lock = {}, set(), {}, threading.Lock()
 
 
@@ -28,7 +29,7 @@ def stream_key(room_key, gen, slot):
 def drop(store, room):
     """Delete a match's stream records (best effort). Called when the match ends or the room goes."""
     st = room.get("state") or {}
-    if room.get("game") != "brawl" or "gen" not in st:
+    if room.get("game") not in LIVE_GAMES or "gen" not in st:
         return
     for k in [k for k in _auth if k[0] == room["key"]]:
         _auth.pop(k, None)  # the match is over, so cached permissions are void
@@ -72,7 +73,7 @@ def register(app, get_store, find, fail, now):
         if not slot:
             return None, (403, "You are not in this room.")
         st = room["state"]
-        if room["game"] != "brawl" or room["status"] != "active" or st.get("phase") != "fight":
+        if room["game"] not in LIVE_GAMES or room["status"] != "active" or st.get("phase") != "fight":
             return None, (409, "The match is not running.")
         if gen != st["gen"]:
             return None, (409, "That match has ended.")
@@ -88,6 +89,7 @@ def register(app, get_store, find, fail, now):
         return out, (time.perf_counter() - t) * 1000
 
     @app.post("/api/brawl/sync")
+    @app.post("/api/rt/sync")
     def brawl_sync():
         d = request.get_json(silent=True) or {}
         key, token, gen = d.get("key"), d.get("token"), d.get("gen")
